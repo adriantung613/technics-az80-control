@@ -120,8 +120,13 @@ class Az80BluetoothController(
                     delay(80L)
                     if (switchWindowActive) muteSpeakerOnly()
                 }
-            } else if (speakerMutedByUs) {
-                unmuteSpeakerOnly()
+            } else {
+                if (speakerMutedByUs) {
+                    unmuteSpeakerOnly()
+                }
+                if (!isA2dpOutputActive()) {
+                    disconnectAsync()
+                }
             }
         }
 
@@ -673,9 +678,12 @@ class Az80BluetoothController(
     }
 
     private fun updateMappedBatteryInfo() {
+        val rightIsAgent = _agentIsRight.value ?: run {
+            _batteryInfo.value = _batteryInfo.value.copy(left = null, right = null)
+            return
+        }
         val agent = agentBattery
         val partner = partnerBattery
-        val rightIsAgent = _agentIsRight.value ?: false
         val left = if (rightIsAgent) partner else agent
         val right = if (rightIsAgent) agent else partner
         _batteryInfo.value = _batteryInfo.value.copy(
