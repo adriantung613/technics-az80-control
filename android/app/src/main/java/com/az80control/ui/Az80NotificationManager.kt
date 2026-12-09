@@ -1,6 +1,7 @@
 package com.az80control.ui
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -47,17 +48,11 @@ class Az80NotificationManager(private val context: Context) {
         }
     }
 
-    fun update(
-        enabled: Boolean,
+    fun buildModeNotification(
         connectionState: ConnectionState,
         currentMode: LatencyMode?,
         activeCodec: String? = null
-    ) {
-        if (!enabled || !hasNotificationPermission() || connectionState !is ConnectionState.Connected) {
-            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
-            return
-        }
-
+    ): Notification {
         val modeLabel = currentMode?.label ?: "Unknown"
         val statusText = when (connectionState) {
             is ConnectionState.Connected -> "Connected to ${connectionState.deviceName}"
@@ -73,11 +68,9 @@ class Az80NotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val smallIcon = createStatusIcon()
-
         val codecText = activeCodec ?: "--"
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(smallIcon)
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(createStatusIcon())
             .setContentTitle("$modeLabel  •  $codecText")
             .setContentText(statusText)
             .setOngoing(true)
@@ -85,8 +78,23 @@ class Az80NotificationManager(private val context: Context) {
             .setSilent(true)
             .setContentIntent(tapIntent)
             .build()
+    }
 
-        manager.notify(NOTIFICATION_ID, notification)
+    fun update(
+        enabled: Boolean,
+        connectionState: ConnectionState,
+        currentMode: LatencyMode?,
+        activeCodec: String? = null
+    ) {
+        if (!enabled || !hasNotificationPermission() || connectionState !is ConnectionState.Connected) {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+            return
+        }
+
+        manager.notify(
+            NOTIFICATION_ID,
+            buildModeNotification(connectionState, currentMode, activeCodec)
+        )
     }
 
     companion object {
