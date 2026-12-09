@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Audio Control</string>
+    <string name="accessibility_service_label">Audio Control App Monitor</string>
+    <string name="accessibility_service_description">Detects which app is currently in the foreground so your Technics EAH-AZ80 can switch between Low Latency and Normal modes automatically.</string>
+</resources>

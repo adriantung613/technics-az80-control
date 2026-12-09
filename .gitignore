@@ -1,0 +1,19 @@
+# Gradle & Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Python
+__pycache__/
+*.pyc
+
+# Logs & captures
+*.log
+*.zip
+*.cfa
