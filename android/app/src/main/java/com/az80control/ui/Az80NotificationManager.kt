@@ -73,7 +73,7 @@ class Az80NotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val smallIcon = IconCompat.createWithBitmap(renderHeadphoneStatusIcon())
+        val smallIcon = createStatusIcon()
 
         val codecText = activeCodec ?: "--"
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -89,37 +89,40 @@ class Az80NotificationManager(private val context: Context) {
         manager.notify(NOTIFICATION_ID, notification)
     }
 
-    /**
-     * Renders a crisp monochrome headphone icon for the Android status bar small icon.
-     */
-    private fun renderHeadphoneStatusIcon(): Bitmap {
-        val size = 64
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-            strokeCap = Paint.Cap.ROUND
-        }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
-
-        // Headband arc
-        val arcRect = RectF(12f, 10f, 52f, 50f)
-        canvas.drawArc(arcRect, 180f, 180f, false, strokePaint)
-
-        // Left & right ear cups
-        canvas.drawRoundRect(RectF(8f, 30f, 20f, 52f), 5f, 5f, fillPaint)
-        canvas.drawRoundRect(RectF(44f, 30f, 56f, 52f), 5f, 5f, fillPaint)
-        return bitmap
-    }
-
     companion object {
         private const val CHANNEL_ID = "az80_mode_status"
-        private const val NOTIFICATION_ID = 8080
+        const val NOTIFICATION_ID = 8080
+
+        fun createStatusIcon(): IconCompat =
+            IconCompat.createWithBitmap(renderHeadphoneStatusIcon())
+
+        /**
+         * Renders a crisp monochrome headphone icon for the Android status bar small icon.
+         */
+        private fun renderHeadphoneStatusIcon(): Bitmap {
+            val size = 64
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeWidth = 6f
+                strokeCap = Paint.Cap.ROUND
+            }
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+            }
+
+            // Headband arc
+            val arcRect = RectF(12f, 10f, 52f, 50f)
+            canvas.drawArc(arcRect, 180f, 180f, false, strokePaint)
+
+            // Left & right ear cups
+            canvas.drawRoundRect(RectF(8f, 30f, 20f, 52f), 5f, 5f, fillPaint)
+            canvas.drawRoundRect(RectF(44f, 30f, 56f, 52f), 5f, 5f, fillPaint)
+            return bitmap
+        }
     }
 }

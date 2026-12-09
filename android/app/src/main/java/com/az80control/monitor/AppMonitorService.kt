@@ -1,12 +1,27 @@
 package com.az80control.monitor
 
-import android.accessibilityservice.AccessibilityService
+import android.app.AppOpsManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.az80control.Az80Application
 import com.az80control.bluetooth.Az80Protocol.LatencyMode
+import com.az80control.ui.Az80NotificationManager
+import com.az80control.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,61 +29,137 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Lightweight AccessibilityService listening for foreground window changes.
- * Inspects active application windows, applies enter/exit delays, and enforces
- * the sliding-window rate limit (at most 2 switches per window).
+ * Lightweight foreground service active ONLY while the AZ80 earbuds are connected and
+ * auto-switching is enabled. Polls [UsageStatsManager] instead of using AccessibilityService
+ * so banking apps do not flag the app.
  */
-class AppMonitorService : AccessibilityService() {
+class AppMonitorService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val rateLimiter = SwitchRateLimiter(maxSwitches = 1)
+    private var monitorJob: Job? = null
     private var pendingSwitchJob: Job? = null
-    private var lastForegroundPackage: String? = null
 
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        Log.i(TAG, "AppMonitorService connected")
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground()
+        startMonitoringLoop()
+        return START_STICKY
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val app = applicationContext as? Az80Application ?: return
-        if (!app.bluetoothController.isEarbudsBluetoothConnected()) {
-            pendingSwitchJob?.cancel()
-            return
+    private fun startAsForeground() {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            SERVICE_CHANNEL_ID,
+            "AZ80 Auto-Switch Monitor",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "Active while Technics EAH-AZ80 is connected for app-based switching"
+            setShowBadge(false)
         }
-        if (app.bluetoothController.isSwitchingMode()) return
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = resolveActiveAppPackage(event) ?: return
-        if (ModeSwitchPolicy.isTransientPackage(pkg)) return
-        if (pkg == lastForegroundPackage) return
+        mgr.createNotificationChannel(channel)
 
-        lastForegroundPackage = pkg
-        scheduleModeEvaluation(pkg)
+        val tapIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification: Notification = NotificationCompat.Builder(this, SERVICE_CHANNEL_ID)
+            .setSmallIcon(Az80NotificationManager.createStatusIcon())
+            .setContentTitle("Audio Control")
+            .setContentText("Connected to Technics EAH-AZ80")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .setContentIntent(tapIntent)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                Az80NotificationManager.NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(Az80NotificationManager.NOTIFICATION_ID, notification)
+        }
     }
 
-    private fun resolveActiveAppPackage(event: AccessibilityEvent?): String? {
-        val activeWindowPkg = currentApplicationWindowPackage()
-        if (activeWindowPkg != null && !ModeSwitchPolicy.isTransientPackage(activeWindowPkg)) {
-            return activeWindowPkg
+    private fun startMonitoringLoop() {
+        if (monitorJob?.isActive == true) return
+        Log.i(TAG, "UsageStats app monitor started")
+        monitorJob = serviceScope.launch {
+            var loggedFirstPoll = false
+            while (isActive) {
+                val app = applicationContext as? Az80Application ?: break
+                val settings = app.preferences.settings.first()
+                val isSwitching = app.bluetoothController.isSwitchingMode()
+                if (!isSwitching &&
+                    (!app.bluetoothController.isEarbudsBluetoothConnected() ||
+                        (!settings.autoSwitchEnabled && !settings.autoCodecEnabled) ||
+                        !hasUsageStatsPermission(this@AppMonitorService))
+                ) {
+                    Log.i(TAG, "Stopping AppMonitorService (disconnected or disabled)")
+                    pendingSwitchJob?.cancel()
+                    lastForegroundPackage = null
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
+
+                if (!isSwitching) {
+                    val pkg = queryForegroundPackage()
+                    if (!loggedFirstPoll) {
+                        loggedFirstPoll = true
+                        Log.d(TAG, "First poll pkg=$pkg")
+                    }
+                    if (pkg != null && !ModeSwitchPolicy.isTransientPackage(pkg) && pkg != lastForegroundPackage) {
+                        Log.d(TAG, "Detected foreground app: $pkg (prev=$lastForegroundPackage)")
+                        lastForegroundPackage = pkg
+                        scheduleModeEvaluation(pkg)
+                    }
+                }
+                delay(POLL_INTERVAL_MS)
+            }
         }
-        val rootPkg = rootInActiveWindow?.packageName?.toString()
-        if (rootPkg != null && !ModeSwitchPolicy.isTransientPackage(rootPkg)) {
-            return rootPkg
-        }
-        if (event != null && event.isFullScreen) {
-            return event.packageName?.toString()
-        }
-        return null
     }
 
-    private fun currentApplicationWindowPackage(): String? {
-        val appWindows = runCatching { windows }.getOrNull() ?: return null
-        val focused = appWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive) }
-            .maxByOrNull { it.layer }
-        return focused?.root?.packageName?.toString()
+    private fun queryForegroundPackage(): String? {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+        val end = System.currentTimeMillis()
+        val begin = end - 60_000L
+        val events = usm.queryEvents(begin, end)
+        var latestPkg: String? = null
+        var latestTs = 0L
+        if (events != null) {
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val isResumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    @Suppress("DEPRECATION")
+                    (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                if (isResumed && event.timeStamp >= latestTs) {
+                    val pkg = event.packageName
+                    if (!pkg.isNullOrBlank() && !ModeSwitchPolicy.isTransientPackage(pkg)) {
+                        latestPkg = pkg
+                        latestTs = event.timeStamp
+                    }
+                }
+            }
+        }
+        if (latestPkg != null) return latestPkg
+
+        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 3_600_000L, end)
+        return stats
+            ?.filter { !it.packageName.isNullOrBlank() && !ModeSwitchPolicy.isTransientPackage(it.packageName) }
+            ?.maxByOrNull { it.lastTimeUsed }
+            ?.packageName
     }
 
     private fun computeTargetFor(
@@ -122,7 +213,7 @@ class AppMonitorService : AccessibilityService() {
             delay(delayMs)
 
             // Re-verify live foreground app after enter/exit delay.
-            var livePackage = resolveActiveAppPackage(null) ?: foregroundPackage
+            var livePackage = queryForegroundPackage() ?: foregroundPackage
             lastForegroundPackage = livePackage
             var liveTarget = computeTargetFor(
                 livePackage,
@@ -133,8 +224,6 @@ class AppMonitorService : AccessibilityService() {
                 defaultMode
             )
 
-            // If rate-limited (2 switches already occurred in the window), wait until window opens,
-            // then re-check whether a switch is still needed at that exact moment.
             val waitMs = rateLimiter.computeWaitMs(
                 nowMs = SystemClock.elapsedRealtime(),
                 windowMs = settings.rateLimitWindowMs
@@ -145,7 +234,7 @@ class AppMonitorService : AccessibilityService() {
 
                 val latestSettings = app.preferences.settings.first()
                 if (!latestSettings.autoSwitchEnabled && !latestSettings.autoCodecEnabled) return@launch
-                livePackage = resolveActiveAppPackage(null) ?: livePackage
+                livePackage = queryForegroundPackage() ?: livePackage
                 lastForegroundPackage = livePackage
                 liveTarget = computeTargetFor(
                     livePackage,
@@ -189,10 +278,6 @@ class AppMonitorService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() {
-        pendingSwitchJob?.cancel()
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
@@ -200,5 +285,30 @@ class AppMonitorService : AccessibilityService() {
 
     companion object {
         private const val TAG = "AppMonitorService"
+        private const val SERVICE_CHANNEL_ID = "az80_monitor_service"
+        private const val POLL_INTERVAL_MS = 600L
+
+        @Volatile
+        private var lastForegroundPackage: String? = null
+
+        fun hasUsageStatsPermission(context: Context): Boolean {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+            return mode == AppOpsManager.MODE_ALLOWED
+        }
+
+        fun startIfEligible(context: Context) {
+            if (!hasUsageStatsPermission(context)) return
+            val intent = Intent(context, AppMonitorService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, AppMonitorService::class.java))
+        }
     }
 }

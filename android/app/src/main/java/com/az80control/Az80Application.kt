@@ -9,8 +9,10 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.az80control.bluetooth.Az80BluetoothController
+import com.az80control.bluetooth.Az80BluetoothController.ConnectionState
 import com.az80control.bluetooth.ShizukuCodecController
 import com.az80control.data.Az80Preferences
+import com.az80control.monitor.AppMonitorService
 import com.az80control.ui.Az80NotificationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +77,8 @@ class Az80Application : Application() {
                     settings.showNotification,
                     connState,
                     mode,
-                    shizukuCodec?.label ?: fallbackCodec
+                    shizukuCodec?.label ?: fallbackCodec,
+                    settings
                 )
             }.collect { values ->
                 val showNotification = values[0] as Boolean
@@ -83,6 +86,16 @@ class Az80Application : Application() {
                 val mode = values[2] as com.az80control.bluetooth.Az80Protocol.LatencyMode?
                 val codec = values[3] as String?
                 notificationManager.update(showNotification, connState, mode, codec)
+
+                val currentSettings = values[4] as com.az80control.data.Az80Settings
+                val wantsMonitor = currentSettings.autoSwitchEnabled || currentSettings.autoCodecEnabled
+                if (connState is ConnectionState.Connected && wantsMonitor) {
+                    AppMonitorService.startIfEligible(this@Az80Application)
+                } else if (!bluetoothController.isSwitchingMode() &&
+                    (!bluetoothController.isEarbudsBluetoothConnected() || !wantsMonitor)
+                ) {
+                    AppMonitorService.stop(this@Az80Application)
+                }
             }
         }
     }

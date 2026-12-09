@@ -206,7 +206,7 @@ fun AudioControlRoot(app: Az80Application) {
     var showAutoModePage by remember { mutableStateOf(false) }
     var showAppRules by remember { mutableStateOf(false) }
     var hasBtPermission by remember { mutableStateOf(app.bluetoothController.hasConnectPermission()) }
-    var isAccessibilityEnabled by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
+    var hasUsageAccess by remember { mutableStateOf(AppMonitorService.hasUsageStatsPermission(context)) }
     var searchQuery by remember { mutableStateOf("") }
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
 
@@ -237,7 +237,7 @@ fun AudioControlRoot(app: Az80Application) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasBtPermission = app.bluetoothController.hasConnectPermission()
-                isAccessibilityEnabled = isAccessibilityServiceEnabled(context)
+                hasUsageAccess = AppMonitorService.hasUsageStatsPermission(context)
                 app.bluetoothController.refreshTelemetryAsync()
                 val dev = app.bluetoothController.resolveTargetDevice(settings?.deviceAddress)
                 app.shizukuCodecController.refreshCodecStatus(dev)
@@ -435,15 +435,15 @@ fun AudioControlRoot(app: Az80Application) {
                     activeCodec = displayCodecLabel ?: currentSettings.preferredCodec?.label,
                     settings = currentSettings,
                     hasBtPermission = hasBtPermission,
-                    isAccessibilityEnabled = isAccessibilityEnabled,
+                    hasUsageAccess = hasUsageAccess,
                     onRequestBtPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                         }
                     },
-                    onOpenAccessibility = {
+                    onOpenUsageAccess = {
                         context.startActivity(
-                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         )
                     },
@@ -487,9 +487,9 @@ private fun HomeTab(
     activeCodec: String?,
     settings: Az80Settings,
     hasBtPermission: Boolean,
-    isAccessibilityEnabled: Boolean,
+    hasUsageAccess: Boolean,
     onRequestBtPermission: () -> Unit,
-    onOpenAccessibility: () -> Unit,
+    onOpenUsageAccess: () -> Unit,
     onOpenConnectionMode: () -> Unit,
     onOpenAutomaticModeChange: () -> Unit
 ) {
@@ -572,12 +572,12 @@ private fun HomeTab(
                     onClick = onRequestBtPermission
                 )
             }
-        } else if (!isAccessibilityEnabled) {
+        } else if (!hasUsageAccess) {
             item {
                 TechnicsMenuCard(
-                    title = "Enable App Monitor",
-                    subtitle = "Tap to enable Audio Control App Monitor in Accessibility Settings",
-                    onClick = onOpenAccessibility
+                    title = "Usage Access Required",
+                    subtitle = "Tap to grant Usage Access for automatic app switching",
+                    onClick = onOpenUsageAccess
                 )
             }
         }
@@ -1749,22 +1749,6 @@ private fun SettingSwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange, colors = colors)
     }
-}
-
-private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-    val expected = ComponentName(context, AppMonitorService::class.java).flattenToString()
-    val enabled = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    val splitter = TextUtils.SimpleStringSplitter(':')
-    splitter.setString(enabled)
-    while (splitter.hasNext()) {
-        if (splitter.next().equals(expected, ignoreCase = true)) {
-            return true
-        }
-    }
-    return false
 }
 
 @SuppressLint("QueryPermissionsNeeded")
